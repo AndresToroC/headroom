@@ -1,0 +1,42 @@
+[
+  { "id": "temp", "icon": "folder", "risk": "bajo", "close": [],
+    "steps": [ { "op": "delete_old", "path": "%TEMP%", "days": 7 } ] },
+  { "id": "npm", "icon": "box", "risk": "bajo", "close": [],
+    "steps": [ { "op": "exec", "line": "npm cache clean --force", "optional": true }, { "op": "exec", "line": "npm cache verify", "optional": true } ] },
+  { "id": "pip", "icon": "box", "risk": "bajo", "close": [],
+    "steps": [ { "op": "exec", "line": "pip cache purge", "optional": true } ] },
+  { "id": "browsers", "icon": "globe", "risk": "bajo", "close": ["Chrome", "Edge", "Brave", "Vivaldi"],
+    "steps": [ { "op": "delete_contents", "paths": [
+      "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Cache", "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\Code Cache", "%LOCALAPPDATA%\\Google\\Chrome\\User Data\\*\\GPUCache",
+      "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Cache", "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\Code Cache", "%LOCALAPPDATA%\\Microsoft\\Edge\\User Data\\*\\GPUCache",
+      "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Cache", "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\Code Cache", "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data\\*\\GPUCache",
+      "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Cache", "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\Code Cache", "%LOCALAPPDATA%\\Vivaldi\\User Data\\*\\GPUCache"
+    ] } ] },
+  { "id": "nodemods", "icon": "code", "risk": "revisar", "close": [],
+    "steps": [ { "op": "delete_dirs", "suffix": "node_modules" } ] },
+  { "id": "recycle", "icon": "trash", "risk": "revisar", "close": [],
+    "steps": [ { "op": "empty_recycle" } ] },
+  { "id": "docker", "icon": "layers", "risk": "medio", "close": ["Docker Desktop", "WSL"],
+    "steps": [ { "op": "exec", "line": "docker system prune -f", "optional": true }, { "op": "wsl_shutdown" }, { "op": "compact_vhdx", "admin": true } ] },
+  { "id": "wsl", "icon": "layers", "risk": "medio", "close": ["WSL"],
+    "steps": [ { "op": "wsl_shutdown" }, { "op": "compact_vhdx", "admin": true } ] },
+  { "id": "hiber", "icon": "power", "risk": "medio", "close": [],
+    "steps": [ { "op": "exec", "line": "powercfg /hibernate off", "admin": true } ] },
+  { "id": "wer", "icon": "warn", "risk": "bajo", "close": [],
+    "steps": [
+      { "op": "delete_contents", "paths": ["%LOCALAPPDATA%\\CrashDumps", "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportArchive", "%LOCALAPPDATA%\\Microsoft\\Windows\\WER\\ReportQueue"] },
+      { "op": "delete_contents", "paths": ["%ProgramData%\\Microsoft\\Windows\\WER\\ReportArchive", "%ProgramData%\\Microsoft\\Windows\\WER\\ReportQueue"], "admin": true }
+    ] },
+  { "id": "wu", "icon": "refresh", "risk": "bajo", "close": [],
+    "steps": [
+      { "op": "exec", "line": "net stop wuauserv", "admin": true, "optional": true },
+      { "op": "delete_contents", "paths": ["%SystemRoot%\\SoftwareDistribution\\Download"], "admin": true },
+      { "op": "exec", "line": "net start wuauserv", "admin": true, "optional": true }
+    ] },
+  { "id": "dism", "icon": "refresh", "risk": "bajo", "close": [],
+    "steps": [ { "op": "exec", "line": "DISM.exe /Online /Cleanup-Image /StartComponentCleanup", "admin": true } ] },
+  { "id": "windowsold", "icon": "history", "risk": "medio", "close": [],
+    "steps": [ { "op": "exec", "line": "start \"\" cleanmgr.exe /d C:" } ] },
+  { "id": "quarantine", "icon": "lock", "risk": "revisar", "close": [],
+    "steps": [ { "op": "delete_contents", "paths": ["%ProgramData%\\Headroom\\Quarantine"], "admin": true } ] }
+]
