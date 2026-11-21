@@ -1,9 +1,9 @@
 [
   { "id": "temp", "icon": "folder", "risk": "bajo", "close": [],
     "steps": [ { "op": "delete_old", "path": "%TEMP%", "days": 7 } ] },
-  { "id": "npm", "icon": "box", "risk": "bajo", "close": [],
+  { "id": "npm", "icon": "box", "risk": "bajo", "close": [], "measure": ["%LOCALAPPDATA%\\npm-cache"],
     "steps": [ { "op": "exec", "line": "npm cache clean --force", "optional": true }, { "op": "exec", "line": "npm cache verify", "optional": true } ] },
-  { "id": "pip", "icon": "box", "risk": "bajo", "close": [],
+  { "id": "pip", "icon": "box", "risk": "bajo", "close": [], "measure": ["%LOCALAPPDATA%\\pip\\Cache"],
     "steps": [ { "op": "exec", "line": "pip cache purge", "optional": true } ] },
   { "id": "browsers", "icon": "globe", "risk": "bajo", "close": ["Chrome", "Edge", "Brave", "Vivaldi"],
     "steps": [ { "op": "delete_contents", "paths": [
@@ -30,8 +30,7 @@
   { "id": "wu", "icon": "refresh", "risk": "bajo", "close": [],
     "steps": [
       { "op": "exec", "line": "net stop wuauserv", "admin": true, "optional": true },
-      { "op": "delete_contents", "paths": ["%SystemRoot%\\SoftwareDistribution\\Download"], "admin": true },
-      { "op": "exec", "line": "net start wuauserv", "admin": true, "optional": true }
+      { "op": "delete_contents", "paths": ["%SystemRoot%\\SoftwareDistribution\\Download"], "admin": true }
     ] },
   { "id": "dism", "icon": "refresh", "risk": "bajo", "close": [],
     "steps": [ { "op": "exec", "line": "DISM.exe /Online /Cleanup-Image /StartComponentCleanup", "admin": true } ] },

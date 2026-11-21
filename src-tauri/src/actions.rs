@@ -104,6 +104,8 @@ fn run(kind: &str, a: &Value, out: ops::Out) -> Result<Value, String> {
             if r.custom && !confirm {
                 return Err("custom-needs-confirm".into());
             }
+            let measure = || -> u64 { r.measure.iter().map(|m| ops::dir_bytes(std::path::Path::new(&crate::util::expand_env(m)))).sum() };
+            let before = measure();
             let mut freed = 0;
             for (i, step) in r.steps.iter().enumerate() {
                 freed += if step.admin {
@@ -111,6 +113,9 @@ fn run(kind: &str, a: &Value, out: ops::Out) -> Result<Value, String> {
                 } else {
                     recipes::run_step(step, &paths, out)?
                 };
+            }
+            if !r.measure.is_empty() {
+                freed = freed.max(before.saturating_sub(measure()));
             }
             Ok(json!({ "freed": freed }))
         }
