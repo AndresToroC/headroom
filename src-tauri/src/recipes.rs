@@ -38,6 +38,9 @@ pub struct Recipe {
     pub steps: Vec<Step>,
     #[serde(default)]
     pub custom: bool,
+    /// Folders measured before and after (for steps that are commands, such as npm cache clean)
+    #[serde(default)]
+    pub measure: Vec<String>,
 }
 
 pub fn embedded() -> Vec<Recipe> {
