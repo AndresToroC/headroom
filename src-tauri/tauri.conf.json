@@ -46,7 +46,12 @@
         "installMode": "both",
         "languages": ["English", "Spanish", "Russian"],
         "displayLanguageSelector": false,
-        "installerHooks": "./windows/hooks.nsh"
+        "installerHooks": "./windows/hooks.nsh",
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
+        "sidebarImage": "installer/sidebar.bmp",
+        "headerImage": "installer/header.bmp",
+        "uninstallerHeaderImage": "installer/header.bmp"
       }
     }
   }
