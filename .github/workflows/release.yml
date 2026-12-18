@@ -1,0 +1,48 @@
+name: Release installer
+
+# Pushing a tag such as v1.0.0 builds the Windows installer and publishes it in Releases.
+# The tag must match the version in src-tauri/tauri.conf.json.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Check that the tag matches the app version
+        shell: pwsh
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Tag $env:GITHUB_REF_NAME does not match version $version" }
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - run: npm ci
+      - run: npm run check
+      - run: npm run tauri build
+
+      # A fixed file name keeps the download link in the README valid for every version
+      - name: Publish the installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $setup) { throw "Installer not found" }
+          Copy-Item $setup.FullName Headroom-setup.exe
+          gh release create $env:GITHUB_REF_NAME Headroom-setup.exe --verify-tag --title "Headroom $env:GITHUB_REF_NAME" --generate-notes
