@@ -1,10 +1,20 @@
 # Headroom
 
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-Headroom--setup.exe-005FB8?style=for-the-badge)](https://github.com/AndresToroC/headroom/releases/latest/download/Headroom-setup.exe)
+
 A Windows 11 desktop app that shows what is filling your disk and memory, and helps you free them safely. Every action is previewed first, runs only when you confirm, and is recorded in an activity log with undo where possible.
 
 ![Overview](docs/screenshots/overview.png)
 
 > The screenshots use the sample data that `npm run dev` shows in the browser, not a real PC.
+
+## Install
+
+1. Download [Headroom-setup.exe](https://github.com/AndresToroC/headroom/releases/latest/download/Headroom-setup.exe) and run it. You do not need Node.js, Rust or any other development tool.
+2. The installer is not code-signed, so Windows SmartScreen may warn you: choose **More info → Run anyway**. Smart App Control, when it is on, can block it.
+3. Choose whether to install for the current user or for all users.
+
+Requires Windows 11 x64.
 
 ## Features
 
@@ -68,6 +78,8 @@ Headroom reads a JSON file `{ "version", "url", "notes" }` from the address in `
 
 ## Building
 
+Only needed to work on the code. To use Headroom, see [Install](#install).
+
 Requirements:
 
 - Windows 11 x64 with WebView2 (included in Windows 11).
@@ -87,6 +99,8 @@ npm run tauri build  # build the app and the installer
 The NSIS installer is written to `src-tauri\target\release\bundle\nsis\`. It asks whether to install **for the current user only** or **for all users** (needs administrator rights and adds the helper service).
 
 Debug builds also accept `headroom.exe --dump <processes|drives|junk|startup|services|programs|recipes|scan|leftovers "Name">`, which prints a reading as JSON without opening the window.
+
+To publish a new version, set the same number in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml` and `package.json`, commit, and push a matching tag (for example `v1.0.1`). GitHub Actions builds the installer and publishes it in Releases.
 
 ## Project structure
 
