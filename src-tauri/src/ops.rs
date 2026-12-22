@@ -281,8 +281,14 @@ fn try_remove_file(p: &Path) -> bool {
 
 /// Deletes files older than `days` days under `root`, skipping those that are open
 pub fn delete_old(root: &Path, days: u64, out: Out) -> u64 {
-    if path_protected(root) && !root.ends_with("Temp") {
+    // A folder only has to be called "Temp" to skip this check if we trusted its name: use the same rules for all
+    if path_protected(root) {
         out("  protected path", "warn");
+        return 0;
+    }
+    // A junction would make the cleanup walk (and delete from) a different folder
+    if fs::symlink_metadata(root).map(|m| m.file_attributes() & ATTR_REPARSE != 0).unwrap_or(false) {
+        out("  the folder is a link: skipped", "warn");
         return 0;
     }
     let limit = SystemTime::now() - Duration::from_secs(days * 86400);
@@ -538,4 +544,304 @@ pub fn quarantine_root() -> PathBuf {
 
 pub fn backups_root() -> PathBuf {
     PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into())).join("Headroom").join("Backups")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn windir() -> String {
+        std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
+    }
+
+    /// A folder inside the user's temp folder that is removed when the test ends
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new() -> Self {
+            static N: AtomicU32 = AtomicU32::new(0);
+            let p = std::env::temp_dir().join(format!("headroom-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+            fs::create_dir_all(&p).unwrap();
+            TempDir(p)
+        }
+        fn join(&self, s: &str) -> PathBuf {
+            self.0.join(s)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write(p: &Path, bytes: usize, age_days: u64) {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, vec![b'x'; bytes]).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(age_days * 86400);
+        fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(t).unwrap();
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let st = Command::new("cmd.exe").args(["/c", "mklink", "/J"]).arg(link).arg(target).creation_flags(CREATE_NO_WINDOW).output().unwrap();
+        assert!(st.status.success(), "mklink failed: {}", String::from_utf8_lossy(&st.stdout));
+    }
+
+    fn collect(f: impl FnOnce(Out) -> u64) -> (u64, Vec<String>) {
+        let mut lines = vec![];
+        let r = f(&mut |t: &str, _k: &str| lines.push(t.to_string()));
+        (r, lines)
+    }
+
+    /* ---------- block lists ---------- */
+
+    #[test]
+    fn critical_processes_are_locked_in_any_case() {
+        for e in ["lsass.exe", "LSASS.EXE", "csrss.exe", "winlogon.exe", "svchost.exe", "explorer.exe", "headroom.exe", "msmpeng.exe", "System", "Memory Compression"] {
+            assert!(process_locked(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn antivirus_processes_are_locked() {
+        for e in ["epsecurityservice.exe", "epprotectedservice.exe", "epintegrationservice.exe", "epupdateservice.exe", "bdagent.exe", "vsserv.exe", "bdredline.exe"] {
+            assert!(process_locked(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn ordinary_processes_are_not_locked() {
+        for e in ["notepad.exe", "chrome.exe", "code.exe", "spotify.exe", "epicgameslauncher.exe", ""] {
+            assert!(!process_locked(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn protected_services() {
+        assert!(service_locked("WinDefend", ""));
+        assert!(service_locked("windefend", "Microsoft Corporation"));
+        assert!(service_locked("MpsSvc", ""));
+        assert!(service_locked("HeadroomHelper", ""));
+        assert!(service_locked("EPSecurityService", ""));
+        assert!(service_locked("AnythingAtAll", "Bitdefender SRL"));
+        assert!(!service_locked("AnyDesk", "philandro Software GmbH"));
+        assert!(!service_locked("LogiOptionsPlus", "Logitech"));
+    }
+
+    #[test]
+    fn block_lists_match_the_shared_cases() {
+        // The same file is used by the TypeScript tests (src/kb.test.ts)
+        let v: serde_json::Value = serde_json::from_str(include_str!("../../test-data/blocklist-cases.json")).unwrap();
+        for e in v["lockedProcesses"].as_array().unwrap() {
+            assert!(process_locked(e.as_str().unwrap()), "{e}");
+        }
+        for e in v["unlockedProcesses"].as_array().unwrap() {
+            assert!(!process_locked(e.as_str().unwrap()), "{e}");
+        }
+        for e in v["lockedServices"].as_array().unwrap() {
+            assert!(service_locked(e["name"].as_str().unwrap(), e["company"].as_str().unwrap()), "{e}");
+        }
+        for e in v["unlockedServices"].as_array().unwrap() {
+            assert!(!service_locked(e["name"].as_str().unwrap(), e["company"].as_str().unwrap()), "{e}");
+        }
+    }
+
+    /* ---------- command arguments ---------- */
+
+    #[test]
+    fn clean_arg_removes_what_can_break_out_of_quotes() {
+        assert_eq!(clean_arg("a\"b%c\r\nd\0e"), "abcde");
+        assert_eq!(clean_arg("C:\\Program Files\\App"), "C:\\Program Files\\App");
+    }
+
+    #[test]
+    fn quote_wraps_only_when_needed_and_never_leaves_a_quote_open() {
+        assert_eq!(quote("simple"), "simple");
+        assert_eq!(quote("C:\\Program Files\\App"), "\"C:\\Program Files\\App\"");
+        for s in ["a&b", "a|b", "a>b", "a<b", "a^b", "a(b)", "a,b", "a;b", "a=b", "x\" & calc.exe & \"", "x%PATH%y", "x\r\ny & del z"] {
+            let q = quote(s);
+            let quotes = q.matches('"').count();
+            assert!(quotes == 0 || (quotes == 2 && q.starts_with('"') && q.ends_with('"')), "{s:?} -> {q:?}");
+            let inner = q.trim_matches('"');
+            assert!(!inner.contains('%') && !inner.contains('\r') && !inner.contains('\n') && !inner.contains('"'), "{s:?} -> {q:?}");
+        }
+    }
+
+    /* ---------- registry keys ---------- */
+
+    #[test]
+    fn registry_keys_of_vendors_are_allowed() {
+        for k in ["HKLM\\SOFTWARE\\Vendor", "HKCU\\Software\\Vendor\\Product", "HKLM\\SOFTWARE\\WOW6432Node\\Vendor", "hklm\\software\\vendor", "HKLM\\SOFTWARE\\Microsoft\\Teams"] {
+            assert!(reg_key_allowed(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn registry_keys_of_windows_and_shared_components_are_refused() {
+        for k in [
+            "HKLM\\SOFTWARE",
+            "HKLM\\SOFTWARE\\Microsoft",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows NT",
+            "HKLM\\SOFTWARE\\Microsoft\\Windows Defender",
+            "HKLM\\SOFTWARE\\Microsoft\\Office",
+            "HKLM\\SOFTWARE\\Microsoft\\.NETFramework",
+            "HKLM\\SOFTWARE\\Classes",
+            "HKLM\\SOFTWARE\\Policies",
+            "HKLM\\SOFTWARE\\WOW6432Node",
+            "HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows",
+            "HKLM\\SYSTEM\\CurrentControlSet\\Services\\x",
+            "HKCR\\Vendor",
+            "HKU\\.DEFAULT\\Software\\Vendor",
+            "HKLM\\SOFTWARE\\Vendor\\A\\B",
+            "HKLM\\SOFTWARE\\..\\SYSTEM",
+            "HKLM\\SOFTWARE\\\\Vendor",
+            "HKLM\\SOFTWARE\\Vendor\"",
+            "HKLM\\SOFTWARE\\Vendor\n",
+            "",
+        ] {
+            assert!(!reg_key_allowed(k), "{k:?}");
+        }
+    }
+
+    /* ---------- protected paths ---------- */
+
+    #[test]
+    fn system_folders_are_protected() {
+        let w = windir();
+        let sys = w.chars().take(2).collect::<String>();
+        for p in [
+            format!("{sys}\\"),
+            sys.clone(),
+            w.clone(),
+            format!("{w}\\"),
+            format!("{w}\\System32"),
+            format!("{w}\\System32\\drivers"),
+            format!("{sys}\\Program Files"),
+            format!("{sys}\\Program Files (x86)"),
+            format!("{sys}\\ProgramData"),
+            format!("{sys}\\Users"),
+            format!("{sys}\\Users\\bob"),
+            format!("{sys}\\Users\\bob\\AppData"),
+            format!("{sys}\\Users\\bob\\AppData\\Local"),
+            format!("{sys}\\Users\\bob\\AppData\\Roaming"),
+            format!("{sys}\\Users\\bob\\AppData\\LocalLow"),
+        ] {
+            assert!(path_protected(Path::new(&p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn case_and_trailing_characters_do_not_unprotect_a_path() {
+        let w = windir();
+        for p in [w.to_uppercase(), w.to_lowercase(), format!("{w}\\"), format!("{w}\\\\"), format!("{w}."), format!("{w}\\System32.")] {
+            assert!(path_protected(Path::new(&p)), "{p}");
+        }
+    }
+
+    #[test]
+    fn dot_dot_slashes_relative_and_network_paths_are_refused() {
+        let w = windir();
+        let sys = w.chars().take(2).collect::<String>();
+        for p in [
+            format!("{sys}\\Users\\bob\\..\\..\\Windows"),
+            format!("{w}\\Temp\\..\\System32"),
+            format!("{sys}/Windows/System32"),
+            "relative\\path".to_string(),
+            ".\\here".to_string(),
+            "\\\\server\\share\\folder".to_string(),
+            format!("\\\\?\\{w}"),
+            "\\\\?\\UNC\\server\\share".to_string(),
+            "".to_string(),
+        ] {
+            assert!(path_protected(Path::new(&p)), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn short_names_of_protected_folders_are_resolved() {
+        // C:\PROGRA~1 is the 8.3 name of Program Files; only checked where the PC has short names turned on
+        let sys = windir().chars().take(2).collect::<String>();
+        let short = PathBuf::from(format!("{sys}\\PROGRA~1"));
+        if short.exists() {
+            assert!(path_protected(&short));
+        }
+    }
+
+    #[test]
+    fn a_junction_to_a_protected_folder_is_protected() {
+        let t = TempDir::new();
+        let link = t.join("link");
+        junction(&link, Path::new(&windir()));
+        assert!(path_protected(&link));
+        assert!(path_protected(&link.join("System32")));
+    }
+
+    #[test]
+    fn temp_folders_and_missing_paths_are_not_protected() {
+        let t = TempDir::new();
+        assert!(!path_protected(&t.0));
+        assert!(!path_protected(&t.join("does-not-exist")));
+        assert!(!path_protected(Path::new(&format!("{}\\Temp", windir()))));
+    }
+
+    /* ---------- delete_old ---------- */
+
+    #[test]
+    fn delete_old_removes_old_files_keeps_new_ones_and_reports_the_size() {
+        let t = TempDir::new();
+        write(&t.join("old.txt"), 100, 30);
+        write(&t.join("sub\\old2.txt"), 50, 30);
+        write(&t.join("new.txt"), 10, 1);
+        let (freed, _) = collect(|o| delete_old(&t.0, 7, o));
+        assert_eq!(freed, 150);
+        assert!(!t.join("old.txt").exists());
+        assert!(!t.join("sub").exists(), "folder left empty is removed");
+        assert!(t.join("new.txt").exists());
+    }
+
+    #[test]
+    fn delete_old_skips_files_that_are_open() {
+        let t = TempDir::new();
+        let p = t.join("busy.txt");
+        write(&p, 10, 30);
+        let _held = fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&p).unwrap();
+        let (freed, lines) = collect(|o| delete_old(&t.0, 7, o));
+        assert_eq!(freed, 0);
+        assert!(p.exists());
+        assert!(lines.iter().any(|l| l.contains("skipped (in use): 1")), "{lines:?}");
+    }
+
+    #[test]
+    fn delete_old_refuses_a_protected_folder_even_if_it_is_called_temp() {
+        // The folder does not exist, so nothing can be deleted even if the check were missing
+        let p = PathBuf::from(format!("{}\\System32\\NoSuchHeadroomTest\\Temp", windir()));
+        let (freed, lines) = collect(|o| delete_old(&p, 7, o));
+        assert_eq!(freed, 0);
+        assert!(lines.iter().any(|l| l.contains("protected path")), "{lines:?}");
+    }
+
+    #[test]
+    fn delete_old_refuses_a_folder_that_is_a_junction() {
+        let t = TempDir::new();
+        let other = TempDir::new();
+        write(&other.join("old.txt"), 10, 30);
+        let link = t.join("Temp");
+        junction(&link, &other.0);
+        let (freed, lines) = collect(|o| delete_old(&link, 7, o));
+        assert_eq!(freed, 0);
+        assert!(other.join("old.txt").exists());
+        assert!(lines.iter().any(|l| l.contains("is a link")), "{lines:?}");
+    }
+
+    #[test]
+    fn delete_old_does_not_follow_junctions_inside_the_folder() {
+        let t = TempDir::new();
+        let other = TempDir::new();
+        write(&other.join("old.txt"), 10, 30);
+        write(&t.join("old.txt"), 10, 30);
+        junction(&t.join("link"), &other.0);
+        let (freed, _) = collect(|o| delete_old(&t.0, 7, o));
+        assert_eq!(freed, 10);
+        assert!(other.join("old.txt").exists(), "the target of the junction must stay untouched");
+    }
 }

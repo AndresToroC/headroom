@@ -164,3 +164,27 @@ pub fn as_array(v: &Value) -> Vec<Value> {
 pub fn str_of(v: &Value, key: &str) -> String {
     v.get(key).and_then(|x| x.as_str()).unwrap_or("").to_string()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expand_env_replaces_known_variables_and_keeps_the_rest() {
+        std::env::set_var("HEADROOM_TEST_VAR", "value");
+        assert_eq!(expand_env("a %HEADROOM_TEST_VAR% b"), "a value b");
+        assert_eq!(expand_env("%HEADROOM_TEST_NOPE%"), "%HEADROOM_TEST_NOPE%");
+        assert_eq!(expand_env("100% sure"), "100% sure");
+        assert_eq!(expand_env("%%"), "%%");
+        assert_eq!(expand_env(""), "");
+    }
+
+    #[test]
+    fn exe_from_command_finds_the_program() {
+        assert_eq!(exe_from_command("\"C:\\Program Files\\A\\a.exe\" /s"), "C:\\Program Files\\A\\a.exe");
+        assert_eq!(exe_from_command("C:\\Tools\\b.exe --x"), "C:\\Tools\\b.exe");
+        assert_eq!(exe_from_command("  C:\\Tools\\B.EXE"), "C:\\Tools\\B.EXE");
+        assert_eq!(exe_from_command("tool arg"), "tool");
+        assert_eq!(exe_from_command(""), "");
+    }
+}

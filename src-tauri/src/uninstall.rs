@@ -2,7 +2,7 @@
 // User-scope items (HKCU, AppData) are handled by the app; machine-scope items (HKLM, Program Files, services, tasks,
 // firewall) by the helper service, which moves files to quarantine and exports the registry before deleting.
 use crate::{
-    inventory,
+    guard, inventory,
     ops::{self, quote, Out},
     startup,
     util::{dir_size, env_path, exe_from_command, expand_env, powershell_json, as_array, str_of},
@@ -419,18 +419,7 @@ pub fn remove_user(items: &[Leftover], batch: &str, out: Out) -> Value {
 
 /// Windows services and drivers, or ones signed by Microsoft: never removed
 fn windows_component(image: &str, windir: &str) -> bool {
-    let mut p = expand_env(image).trim().trim_matches('"').to_string();
-    let low = p.to_lowercase();
-    if low.starts_with("\\systemroot\\") {
-        p = format!("{windir}{}", &p[11..]);
-    } else if low.starts_with("system32\\") {
-        p = format!("{windir}\\{p}");
-    } else if let Some(rest) = p.strip_prefix("\\??\\") {
-        p = rest.to_string();
-    }
-    let low = p.to_lowercase();
-    let end = [".exe", ".sys"].iter().filter_map(|x| low.find(x).map(|i| i + 4)).min();
-    let file = match end { Some(i) => p[..i].to_string(), None => p.split_whitespace().next().unwrap_or("").to_string() };
+    let file = guard::image_file(&expand_env(image), windir);
     if file.is_empty() {
         return true;
     }
@@ -449,6 +438,11 @@ pub fn remove_machine(a: &Value, out: Out) -> Result<Value, String> {
     let mut manifest = vec![];
     for (i, it) in items.iter().enumerate() {
         if it.scope != "machine" || it.conf == "compartido" { continue; }
+        // The client is not trusted: every target is checked here, whatever the app showed the user
+        if let Some(why) = guard::refuse_machine_item(&it.kind, &it.target) {
+            out(&format!("  refused ({why}): {}", it.target), "warn");
+            continue;
+        }
         match it.kind.as_str() {
             "file" | "lnk" => {
                 if let Some(dst) = ops::quarantine(&it.target, &qdir, out) {
@@ -464,7 +458,9 @@ pub fn remove_machine(a: &Value, out: Out) -> Result<Value, String> {
             "svc" | "drv" => {
                 let key = format!("HKLM\\SYSTEM\\CurrentControlSet\\Services\\{}", it.target);
                 let image: String = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!("SYSTEM\\CurrentControlSet\\Services\\{}", it.target)).and_then(|k| k.get_value("ImagePath")).unwrap_or_default();
-                if ops::service_locked(&it.target, "") || expand_env(&image).to_lowercase().contains(&(windir.clone() + "\\system32\\svchost")) || windows_component(&image, &windir) {
+                let file = guard::image_file(&expand_env(&image), &windir);
+                let company = if file.is_empty() { String::new() } else { crate::verinfo::get(&file).company };
+                if ops::service_locked(&it.target, &company) || expand_env(&image).to_lowercase().contains(&(windir.clone() + "\\system32\\svchost")) || windows_component(&image, &windir) {
                     out(&format!("  protected service: {}", it.target), "warn");
                     continue;
                 }
@@ -476,7 +472,6 @@ pub fn remove_machine(a: &Value, out: Out) -> Result<Value, String> {
                 }
             }
             "task" => {
-                if it.target.to_lowercase().starts_with("\\microsoft\\") { continue; }
                 let f = bdir.join(format!("{i}.xml"));
                 let _ = ops::exec(&format!("schtasks /Query /TN {} /XML > {}", quote(&it.target), quote(&f.to_string_lossy())), out);
                 if ops::exec(&format!("schtasks /Delete /TN {} /F", quote(&it.target)), out).map(|c| c == 0).unwrap_or(false) {
@@ -484,8 +479,7 @@ pub fn remove_machine(a: &Value, out: Out) -> Result<Value, String> {
                 }
             }
             "fw" => {
-                let name: String = ops::clean_arg(&it.target).chars().filter(|c| *c != '\'').collect();
-                let _ = ops::exec(&format!("powershell -NoProfile -NonInteractive -Command \"Remove-NetFirewallRule -Name '{name}'\""), out);
+                let _ = ops::exec(&format!("powershell -NoProfile -NonInteractive -Command \"Remove-NetFirewallRule -Name '{}'\"", it.target), out);
             }
             "run" => {
                 let (hive, sub) = it.extra.split_once('|').unwrap_or(("HKLM", "Run"));
@@ -547,4 +541,43 @@ pub fn restore_user(batch: &str, out: Out) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_reduced_to_the_product_name() {
+        assert_eq!(core_name("Blender 4.2 (x64)"), "Blender");
+        assert_eq!(core_name("Docker Desktop"), "Docker Desktop");
+        assert_eq!(core_name("Microsoft Visual C++ 2015-2022 Redistributable (x64)"), "Microsoft Visual C++");
+        assert_eq!(core_name("VLC v3.0.20"), "VLC");
+        assert_eq!(core_name("7-Zip 23.01"), "7-Zip 23.01", "a name that starts with a digit is kept whole");
+        assert_eq!(core_name(""), "");
+    }
+
+    #[test]
+    fn vendor_is_the_first_word_of_the_publisher() {
+        assert_eq!(vendor_of("Docker Inc."), "Docker");
+        assert_eq!(vendor_of("Microsoft Corporation"), "Microsoft");
+        assert_eq!(vendor_of("Razer, Inc"), "Razer");
+        assert_eq!(vendor_of(""), "");
+    }
+
+    #[test]
+    fn norm_keeps_only_letters_and_digits_in_lowercase() {
+        assert_eq!(norm("Docker Desktop!"), "dockerdesktop");
+        assert_eq!(norm("7-Zip"), "7zip");
+        assert_eq!(norm("  "), "");
+    }
+
+    #[test]
+    fn uninstall_command_lines_are_split_into_program_and_arguments() {
+        assert_eq!(split_cmd("\"C:\\Program Files\\A\\unins000.exe\" /SILENT"), ("C:\\Program Files\\A\\unins000.exe".into(), "/SILENT".into()));
+        assert_eq!(split_cmd("MsiExec.exe /X{GUID}"), ("MsiExec.exe".into(), "/X{GUID}".into()));
+        assert_eq!(split_cmd("C:\\My Apps\\u.exe -q"), ("C:\\My Apps\\u.exe".into(), "-q".into()));
+        assert_eq!(split_cmd("setup"), ("setup".into(), "".into()));
+        assert_eq!(split_cmd("\"C:\\x\\u.exe\""), ("C:\\x\\u.exe".into(), "".into()));
+    }
 }

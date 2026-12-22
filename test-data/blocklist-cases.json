@@ -1,0 +1,29 @@
+{
+  "note": "Expected behavior of the block lists. Both the Rust core (ops.rs) and the TypeScript interface (kb.ts) are tested against this file, so a change in only one of them fails a test.",
+  "lockedProcesses": [
+    "lsass.exe", "LSASS.EXE", "csrss.exe", "winlogon.exe", "wininit.exe", "smss.exe", "services.exe",
+    "svchost.exe", "explorer.exe", "headroom.exe", "msmpeng.exe", "dwm.exe", "System", "Memory Compression",
+    "epsecurityservice.exe", "epprotectedservice.exe", "epintegrationservice.exe", "epupdateservice.exe",
+    "epsonservice.exe", "epconsole.exe", "bdagent.exe", "bdredline.exe", "vsserv.exe", "updatesrv.exe"
+  ],
+  "unlockedProcesses": ["notepad.exe", "chrome.exe", "code.exe", "spotify.exe", "epicgameslauncher.exe", "brave.exe", "docker desktop.exe"],
+  "lockedServices": [
+    { "name": "WinDefend", "company": "" },
+    { "name": "windefend", "company": "Microsoft Corporation" },
+    { "name": "WdNisSvc", "company": "" },
+    { "name": "Sense", "company": "" },
+    { "name": "MpsSvc", "company": "" },
+    { "name": "wscsvc", "company": "" },
+    { "name": "SecurityHealthService", "company": "" },
+    { "name": "HeadroomHelper", "company": "" },
+    { "name": "EPSecurityService", "company": "" },
+    { "name": "EPRedline", "company": "" },
+    { "name": "SomeOtherName", "company": "Bitdefender SRL" }
+  ],
+  "unlockedServices": [
+    { "name": "AnyDesk", "company": "philandro Software GmbH" },
+    { "name": "LogiOptionsPlus", "company": "Logitech" },
+    { "name": "ClickToRunSvc", "company": "Microsoft Corporation" },
+    { "name": "Spooler", "company": "Microsoft Corporation" }
+  ]
+}

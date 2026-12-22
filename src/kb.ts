@@ -10,7 +10,9 @@ const CRITICAL = new Set([
   'memory compression', 'secure system', 'fontdrvhost.exe', 'dwm.exe', 'sgrmbroker.exe', 'msmpeng.exe', 'nissrv.exe',
   'mpdefendercoreservice.exe', 'securityhealthservice.exe', 'mssense.exe', 'wudfhost.exe', 'audiodg.exe', 'spoolsv.exe',
 ]);
-const AV = /^(ep(security|protected|integration|update)service|epconsole|bdredline|bdservicehost|bdagent|vsserv|bdntwrk|updatesrv)\.exe$/i;
+// Same rule as the Rust core (ops.rs): any ep*service.exe is locked, on purpose, so an unknown antivirus service fails safe
+// (this also locks harmless names such as EpsonService.exe; locking too much is the safe side)
+const AV = /^(ep.*service|epconsole|bdredline|bdservicehost|bdagent|vsserv|bdntwrk|updatesrv)\.exe$/i;
 
 export function procLock(g: ProcGroup): LockReason | null {
   const exe = g.exe.toLowerCase();
@@ -49,11 +51,12 @@ export function startupKb(e: StartupEntry): StartupKb {
 
 /* ---------- Services ---------- */
 export interface ServiceKb { locked?: 'av' | 'defender'; keep?: 'office' | 'wsl'; warn?: 'anticheat' | 'vpn'; note?: 'anydesk' | 'updater' }
-const DEFENDER = new Set(['windefend', 'wdnissvc', 'sense', 'mdcoresvc', 'securityhealthservice', 'wscsvc', 'mpssvc']);
+// 'headroomhelper' is this app's own service; it shares the 'defender' reason (a locked system service) for now
+const DEFENDER = new Set(['windefend', 'wdnissvc', 'sense', 'mdcoresvc', 'securityhealthservice', 'wscsvc', 'mpssvc', 'headroomhelper']);
 
 export function serviceKb(v: ServiceInfo): ServiceKb {
   const n = v.name.toLowerCase();
-  if (/bitdefender/i.test(v.company) || /^ep(security|protected|integration|update)service$|^epredline$/i.test(v.name)) return { locked: 'av' };
+  if (/bitdefender/i.test(v.company) || /^ep.*service$|^epredline$/i.test(v.name)) return { locked: 'av' };
   if (DEFENDER.has(n)) return { locked: 'defender' };
   if (n === 'clicktorunsvc') return { keep: 'office' };
   if (n === 'wslservice') return { keep: 'wsl' };

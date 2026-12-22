@@ -27,9 +27,14 @@ struct MRec {
     name: Option<Box<str>>,
 }
 
-fn u16_at(b: &[u8], o: usize) -> u16 { u16::from_le_bytes([b[o], b[o + 1]]) }
-fn u32_at(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) }
-fn u64_at(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(b[o..o + 8].try_into().unwrap()) }
+// Reads outside the record give 0 instead of a panic: a damaged record must never stop the service
+// (the release build aborts on a panic)
+fn bytes_at<const N: usize>(b: &[u8], o: usize) -> [u8; N] {
+    o.checked_add(N).and_then(|e| b.get(o..e)).and_then(|s| s.try_into().ok()).unwrap_or([0; N])
+}
+fn u16_at(b: &[u8], o: usize) -> u16 { u16::from_le_bytes(bytes_at(b, o)) }
+fn u32_at(b: &[u8], o: usize) -> u32 { u32::from_le_bytes(bytes_at(b, o)) }
+fn u64_at(b: &[u8], o: usize) -> u64 { u64::from_le_bytes(bytes_at(b, o)) }
 
 fn fixup(buf: &mut [u8]) -> bool {
     if buf.len() < 48 || &buf[0..4] != b"FILE" {
@@ -70,8 +75,9 @@ fn data_runs(b: &[u8], mut p: usize) -> Vec<(i64, u64)> {
         if lo > 0 {
             let mut off: i64 = 0;
             for i in 0..lo { off |= (b[p + i] as i64) << (8 * i); }
-            if b[p + lo - 1] & 0x80 != 0 { off -= 1i64 << (8 * lo); }
-            lcn += off;
+            // An 8-byte offset already uses all 64 bits (shifting by 64 would overflow)
+            if lo < 8 && b[p + lo - 1] & 0x80 != 0 { off -= 1i64 << (8 * lo); }
+            lcn = lcn.wrapping_add(off);
             runs.push((lcn, len));
         }
         p += lo;
@@ -374,4 +380,130 @@ fn build(recs: &[MRec], root: &str, started: Instant) -> Result<ScanResult, Stri
     let mut node_modules = node_modules;
     node_modules.sort_by(|a, b| b.size.cmp(&a.size));
     Ok(ScanResult { root: PathBuf::from(root), tree, summary, node_modules })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Small deterministic random numbers, so a failure can be repeated
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn fill(&mut self, b: &mut [u8]) {
+            for x in b.iter_mut() {
+                *x = self.next() as u8;
+            }
+        }
+    }
+
+    /// A 1024-byte record that passes the update-sequence check (fixup)
+    fn record(first_attr: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 1024];
+        b[0..4].copy_from_slice(b"FILE");
+        b[4..6].copy_from_slice(&0x30u16.to_le_bytes()); // update sequence offset
+        b[6..8].copy_from_slice(&3u16.to_le_bytes()); // number of entries
+        b[0x30..0x32].copy_from_slice(&1u16.to_le_bytes()); // update sequence number
+        b[510..512].copy_from_slice(&1u16.to_le_bytes());
+        b[1022..1024].copy_from_slice(&1u16.to_le_bytes());
+        b[0x14..0x16].copy_from_slice(&first_attr.to_le_bytes());
+        b[0x16..0x18].copy_from_slice(&1u16.to_le_bytes()); // in use
+        b
+    }
+
+    fn attr(b: &mut [u8], off: usize, typ: u32, len: u32, nonres: u8) {
+        b[off..off + 4].copy_from_slice(&typ.to_le_bytes());
+        b[off + 4..off + 8].copy_from_slice(&len.to_le_bytes());
+        b[off + 8] = nonres;
+    }
+
+    #[test]
+    fn a_valid_record_with_a_file_name_is_read() {
+        let mut b = record(0x38);
+        // $FILE_NAME (0x30), resident, at 0x38: parent 5, Win32 name "big"
+        attr(&mut b, 0x38, 0x30, 0x68, 0);
+        b[0x38 + 0x14..0x38 + 0x16].copy_from_slice(&0x18u16.to_le_bytes());
+        let v = 0x38 + 0x18;
+        b[v..v + 8].copy_from_slice(&5u64.to_le_bytes());
+        b[v + 0x40] = 3;
+        b[v + 0x41] = 1;
+        for (i, c) in "big".encode_utf16().enumerate() {
+            b[v + 0x42 + i * 2..v + 0x44 + i * 2].copy_from_slice(&c.to_le_bytes());
+        }
+        b[0x38 + 0x68..0x38 + 0x6C].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        b[0x16] = 3; // in use + directory
+        let p = parse(&mut b).expect("record is valid");
+        assert_eq!(p.base, 0);
+        assert!(p.rec.dir);
+        assert_eq!(p.rec.parent, 5);
+        assert_eq!(p.rec.name.as_deref(), Some("big"));
+    }
+
+    #[test]
+    fn records_that_are_not_in_use_or_have_bad_checks_are_ignored() {
+        let mut b = record(0x38);
+        b[0x16] = 0;
+        assert!(parse(&mut b).is_none());
+        let mut b = record(0x38);
+        b[0..4].copy_from_slice(b"BAAD");
+        assert!(parse(&mut b).is_none());
+        let mut b = record(0x38);
+        b[510] = 9; // the sequence number does not match
+        assert!(parse(&mut b).is_none());
+        assert!(parse(&mut []).is_none());
+        assert!(parse(&mut [0u8; 47]).is_none());
+    }
+
+    #[test]
+    fn an_attribute_that_ends_exactly_at_the_end_of_the_record_does_not_panic() {
+        // The release build aborts on a panic, which would stop the whole SYSTEM service
+        for typ in [0x10u32, 0x30, 0x80] {
+            let mut b = record(1008);
+            attr(&mut b, 1008, typ, 16, 0);
+            let _ = parse(&mut b);
+        }
+    }
+
+    #[test]
+    fn random_records_never_panic() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..50_000 {
+            let first = 0x30 + (rng.next() % 980) as u16;
+            let mut b = record(first);
+            let mut tail = vec![0u8; 1024 - 0x38];
+            rng.fill(&mut tail);
+            b[0x38..].copy_from_slice(&tail);
+            // keep the update sequence valid so that the parser reaches the attributes
+            b[510..512].copy_from_slice(&1u16.to_le_bytes());
+            b[1022..1024].copy_from_slice(&1u16.to_le_bytes());
+            b[0x16..0x18].copy_from_slice(&(1u16 | ((rng.next() % 2) as u16) << 1).to_le_bytes());
+            let _ = parse(&mut b);
+        }
+    }
+
+    #[test]
+    fn random_bytes_never_panic_in_fixup_or_data_runs() {
+        let mut rng = Rng(42);
+        for _ in 0..20_000 {
+            let n = (rng.next() % 2048) as usize;
+            let mut b = vec![0u8; n];
+            rng.fill(&mut b);
+            let _ = fixup(&mut b);
+            let _ = data_runs(&b, (rng.next() % 64) as usize);
+        }
+    }
+
+    #[test]
+    fn data_runs_are_decoded_including_negative_offsets() {
+        // run 1: length 0x10 at cluster 0x100; run 2: length 4, offset -0x20 (relative to the first)
+        let b = [0x21, 0x10, 0x00, 0x01, 0x11, 0x04, 0xE0, 0x00];
+        assert_eq!(data_runs(&b, 0), vec![(0x100, 0x10), (0xE0, 4)]);
+        assert!(data_runs(&[0x00], 0).is_empty());
+        assert!(data_runs(&[0x08, 0x01], 0).is_empty(), "truncated run");
+    }
 }

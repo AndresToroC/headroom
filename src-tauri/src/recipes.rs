@@ -143,3 +143,53 @@ pub fn run_admin_step(id: &str, index: usize, paths: &[String], confirm: bool, o
     }
     run_step(step, paths, out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KNOWN_OPS: &[&str] = &["exec", "delete_old", "delete_contents", "delete_dirs", "empty_recycle", "wsl_shutdown", "compact_vhdx"];
+
+    #[test]
+    fn built_in_recipes_are_valid() {
+        let list = embedded();
+        assert!(list.len() >= 10);
+        let mut ids: Vec<&str> = list.iter().map(|r| r.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), list.len(), "ids are unique");
+        for r in &list {
+            assert!(!r.steps.is_empty(), "{}", r.id);
+            assert!(["bajo", "medio", "revisar"].contains(&r.risk.as_str()), "{} risk {}", r.id, r.risk);
+            for s in &r.steps {
+                assert!(KNOWN_OPS.contains(&s.op.as_str()), "{}: unknown op {}", r.id, s.op);
+                if s.op == "exec" {
+                    assert!(s.line.as_deref().map(|l| !l.trim().is_empty()).unwrap_or(false), "{}: empty command", r.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn built_in_recipes_never_target_protected_folders() {
+        for r in embedded() {
+            for s in &r.steps {
+                let mut paths: Vec<String> = s.paths.clone();
+                paths.extend(s.path.clone());
+                for p in paths.iter().filter(|p| !p.contains('*')) {
+                    let full = crate::util::expand_env(p);
+                    assert!(!ops::path_protected(std::path::Path::new(&full)), "{}: {full}", r.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn admin_steps_refuse_unknown_recipes_missing_steps_and_non_admin_steps() {
+        let mut sink = |_: &str, _: &str| {};
+        // Neither of these can run anything: each fails before a step starts
+        assert_eq!(run_admin_step("no-such-recipe-xyz", 0, &[], false, &mut sink).unwrap_err(), "unknown recipe");
+        assert_eq!(run_admin_step("temp", 99, &[], false, &mut sink).unwrap_err(), "step does not exist");
+        assert_eq!(run_admin_step("temp", 0, &[], true, &mut sink).unwrap_err(), "this step does not require administrator");
+    }
+}

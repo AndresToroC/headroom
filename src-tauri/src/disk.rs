@@ -84,6 +84,10 @@ pub fn from_flat(v: &Value) -> Option<ScanResult> {
         let p = n[0].as_i64()?;
         parents.push(p);
         if p >= 0 {
+            // A parent must come before its children; anything else is damaged data
+            if p as usize >= i {
+                return None;
+            }
             kids[p as usize].push(i);
         }
         nodes.push(Some(Node {
@@ -317,4 +321,49 @@ pub fn view(res: &ScanResult, idx: &[u32]) -> Option<NodeView> {
             })
             .collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(name: &str, size: u64, files: u64, kind: u8, children: Vec<Node>) -> Node {
+        Node { name: name.into(), size, files, kind, denied: false, children }
+    }
+
+    fn sample() -> ScanResult {
+        let tree = node("C:\\", 600, 6, 0, vec![
+            node("Games", 400, 3, 0, vec![node("big.vhdx", 300, 1, 1, vec![]), node("small files", 100, 2, 2, vec![])]),
+            Node { denied: true, ..node("Locked", 0, 0, 0, vec![]) },
+            node("Users", 200, 3, 0, vec![node("bob", 200, 3, 0, vec![])]),
+        ]);
+        ScanResult {
+            root: PathBuf::from("C:\\"),
+            tree,
+            summary: Summary { root: "C:\\".into(), size: 600, files: 6, dirs: 4, denied: 1, elapsed_ms: 12, finished_at: 1, cancelled: false },
+            node_modules: vec![NmEntry { path: "C:\\p\\node_modules".into(), size: 5, modified: 7 }],
+        }
+    }
+
+    #[test]
+    fn a_scan_survives_the_trip_through_the_service_pipe() {
+        let flat = to_flat(&sample());
+        let back = from_flat(&flat).expect("valid");
+        assert_eq!(to_flat(&back), flat);
+        assert_eq!(back.tree.children.len(), 3);
+        assert_eq!(back.tree.children[0].children[0].name, "big.vhdx");
+        assert!(back.tree.children[1].denied);
+        assert_eq!(back.node_modules.len(), 1);
+    }
+
+    #[test]
+    fn damaged_flat_data_is_refused_instead_of_panicking() {
+        use serde_json::json;
+        assert!(from_flat(&json!({})).is_none());
+        assert!(from_flat(&json!({ "nodes": [], "root": "C:\\" })).is_none());
+        assert!(from_flat(&json!({ "nodes": [[-1, "a", "not a number", 0, 0, false]], "root": "C:\\" })).is_none());
+        // a parent index that points outside the list
+        let bad = json!({ "nodes": [[-1, "a", 1, 1, 0, false], [99, "b", 1, 1, 0, false]], "root": "C:\\" });
+        assert!(from_flat(&bad).is_none());
+    }
 }

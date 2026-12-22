@@ -184,3 +184,20 @@ pub fn helper_status() -> serde_json::Value {
     let st = helper::status();
     serde_json::json!({ "status": st, "perMachine": installed_per_machine() })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::newer;
+
+    #[test]
+    fn newer_compares_versions_numerically() {
+        assert!(newer("1.0.1", "1.0.0"));
+        assert!(newer("v1.10.0", "1.9.9"), "10 is greater than 9");
+        assert!(newer("2.0", "1.9.9"));
+        assert!(newer("1.0.0.1", "1.0.0"));
+        assert!(!newer("1.0.0", "1.0.0"));
+        assert!(!newer("1.0.0", "1.0.1"));
+        assert!(!newer("", "1.0.0"));
+        assert!(!newer("garbage", "1.0.0"));
+    }
+}

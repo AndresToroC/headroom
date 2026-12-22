@@ -338,7 +338,7 @@ fn dispatch(op: &str, a: &Value, out: ops::Out) -> Result<Value, String> {
                 return Err("only machine entries".into());
             }
             let target = a["target"].as_str().unwrap_or("");
-            if target.to_lowercase().contains("securityhealth") {
+            if crate::guard::startup_name_locked(target) {
                 return Err("locked".into());
             }
             let prev = ops::startup_set(src, "HKLM", a["sub"].as_str().unwrap_or("Run"), target, a["enabled"].as_bool().unwrap_or(true), out)?;

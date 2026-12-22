@@ -7,6 +7,7 @@ mod actions;
 mod ai;
 mod appshell;
 mod disk;
+mod guard;
 mod helper;
 mod inventory;
 mod junk;
